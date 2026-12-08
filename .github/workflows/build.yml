@@ -1,0 +1,136 @@
+name: STM32 Build
+
+on:
+  push:
+    branches: [ master, develop ]
+  pull_request:
+    branches: [ master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: Set up build environment
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          wget \
+          build-essential \
+          git \
+          unzip \
+          xz-utils \
+          cppcheck \
+          clang \
+          clang-tools
+          
+    - name: Run C/C++ Static Analysis
+      run: |
+        echo "🔍 Running static analysis on C source files..."
+        
+        # Find all C source files in the Project directory
+        C_FILES=$(find Project -name "*.c" -not -path "*/Drivers/*" -not -path "*/Debug/*" | tr '\n' ' ')
+        H_FILES=$(find Project -name "*.h" -not -path "*/Drivers/*" -not -path "*/Debug/*" | tr '\n' ' ')
+        
+        if [ -n "$C_FILES" ]; then
+          echo "📁 Found C files: $C_FILES"
+          echo "📁 Found H files: $H_FILES"
+          
+          # Run cppcheck
+          echo "🔧 Running cppcheck..."
+          cppcheck --enable=all --inconclusive --std=c11 \
+            --suppress=missingIncludeSystem \
+            --suppress=unusedFunction \
+            --suppress=unmatchedSuppression \
+            --error-exitcode=0 \
+            --output-file=cppcheck-results.txt \
+            $C_FILES $H_FILES || true
+            
+          # Show cppcheck results
+          if [ -f cppcheck-results.txt ] && [ -s cppcheck-results.txt ]; then
+            echo "⚠️ Cppcheck found issues:"
+            cat cppcheck-results.txt
+          else
+            echo "✅ Cppcheck: No issues found"
+          fi
+          
+          # Run clang-tidy on Core source files only
+          echo "🔧 Running clang-tidy..."
+          CORE_C_FILES=$(find Project -path "*/Core/Src/*.c" | tr '\n' ' ')
+          if [ -n "$CORE_C_FILES" ]; then
+            # Create a simple compile_commands.json for clang-tidy
+            echo '[' > compile_commands.json
+            for file in $CORE_C_FILES; do
+              echo '{' >> compile_commands.json
+              echo "  \"directory\": \"$(pwd)\"," >> compile_commands.json
+              echo "  \"command\": \"arm-none-eabi-gcc -I./Project/*/Core/Inc -I./Project/*/Drivers/STM32**/Inc -DSTM32* -c $file\"," >> compile_commands.json
+              echo "  \"file\": \"$file\"" >> compile_commands.json
+              echo '},' >> compile_commands.json
+            done
+            # Remove last comma and close array
+            sed -i '$ s/,$//' compile_commands.json
+            echo ']' >> compile_commands.json
+            
+            clang-tidy $CORE_C_FILES \
+              --checks='-*,readability-*,performance-*,portability-*,bugprone-*,cert-*,clang-analyzer-*' \
+              --format-style=none \
+              --quiet \
+              -- -I./Project/*/Core/Inc || true
+          else
+            echo "ℹ️ No Core source files found for clang-tidy analysis"
+          fi
+          
+        else
+          echo "ℹ️ No C source files found for analysis"
+        fi
+        
+        echo "✅ Static analysis completed"
+          
+    - name: Install ARM GCC Toolchain
+      run: |
+        cd /tmp
+        wget -q https://developer.arm.com/-/media/Files/downloads/gnu/14.3.rel1/binrel/arm-gnu-toolchain-14.3.rel1-x86_64-arm-none-eabi.tar.xz
+        tar -xf arm-gnu-toolchain-14.3.rel1-x86_64-arm-none-eabi.tar.xz
+        sudo mv arm-gnu-toolchain-14.3.rel1-x86_64-arm-none-eabi /opt/gcc-arm-none-eabi
+        echo "/opt/gcc-arm-none-eabi/bin" >> $GITHUB_PATH
+        
+    - name: Verify ARM GCC installation
+      run: |
+        arm-none-eabi-gcc --version
+        arm-none-eabi-objcopy --version
+        
+    - name: Make build script executable
+      run: chmod +x ./scripts/build.sh
+        
+    - name: Run build script
+      run: ./scripts/build.sh
+      
+    - name: Upload build artifacts
+      uses: actions/upload-artifact@v4
+      if: success()
+      with:
+        name: stm32-firmware-${{ github.sha }}
+        path: |
+          Project/**/*.elf
+        retention-days: 30
+        
+    - name: Generate build summary
+      if: success()
+      run: |
+        echo "## ✅ Build Results" >> $GITHUB_STEP_SUMMARY
+        echo "Build completed successfully!" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### Generated ELF Files:" >> $GITHUB_STEP_SUMMARY
+        find Project -name "*.elf" | while read file; do
+          size=$(stat -c%s "$file" 2>/dev/null || echo "unknown")
+          echo "- \`$(basename $file)\`: $size bytes" >> $GITHUB_STEP_SUMMARY
+        done
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "### 📦 Artifact Contents:" >> $GITHUB_STEP_SUMMARY
+        echo "The ELF firmware files have been uploaded as artifacts:" >> $GITHUB_STEP_SUMMARY
+        echo "- Compiled firmware binaries (.elf files)" >> $GITHUB_STEP_SUMMARY
+        echo "- Ready for flashing to STM32 hardware" >> $GITHUB_STEP_SUMMARY
+        echo "- Contains debug symbols for debugging" >> $GITHUB_STEP_SUMMARY

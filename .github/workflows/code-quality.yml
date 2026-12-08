@@ -1,0 +1,435 @@
+name: Code Quality Analysis
+
+on:
+  push:
+    branches: [ master, develop ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:  # Allow manual triggering
+
+jobs:
+  static-analysis:
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      
+    - name: Install static analysis tools
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y \
+          cppcheck \
+          clang \
+          clang-tools \
+          clang-tidy \
+          clang-format \
+          splint \
+          flawfinder
+          
+    - name: Find source files
+      id: find_files
+      run: |
+        # Find C source files (excluding HAL drivers and generated files)
+        C_FILES=$(find Project -name "*.c" -not -path "*/Drivers/*" -not -path "*/Debug/*" -not -path "*/Release/*" | tr '\n' ' ')
+        H_FILES=$(find Project -name "*.h" -not -path "*/Drivers/*" -not -path "*/Debug/*" -not -path "*/Release/*" | tr '\n' ' ')
+        
+        echo "c_files=$C_FILES" >> $GITHUB_OUTPUT
+        echo "h_files=$H_FILES" >> $GITHUB_OUTPUT
+        
+        echo "📁 Found C files: $C_FILES"
+        echo "📁 Found H files: $H_FILES"
+        
+    - name: Run Cppcheck
+      if: steps.find_files.outputs.c_files != ''
+      run: |
+        echo "🔧 Running Cppcheck static analysis..."
+        
+        # Run Cppcheck with detailed output
+        cppcheck --enable=all \
+          --inconclusive \
+          --std=c11 \
+          --platform=unix32 \
+          --suppress=missingIncludeSystem \
+          --suppress=unusedFunction \
+          --suppress=unmatchedSuppression \
+          --suppress=ConfigurationNotChecked \
+          --template='{file}:{line}:{severity}: {message} [{id}]' \
+          --error-exitcode=0 \
+          --output-file=cppcheck-results.txt \
+          ${{ steps.find_files.outputs.c_files }} ${{ steps.find_files.outputs.h_files }}
+          
+        # Generate detailed Cppcheck report
+        cat > cppcheck-report.md << 'EOF'
+        # 🔍 Cppcheck Static Analysis Report
+        
+        ## Overview
+        Cppcheck is a static analysis tool for C/C++ code that detects bugs and focuses on undefined behavior.
+        
+        ## Analysis Configuration
+        - **Standard**: C11
+        - **Platform**: Unix32 (STM32 compatible)
+        - **Checks**: All enabled (style, performance, portability, warning, error)
+        - **Inconclusive**: Enabled for thorough analysis
+        
+        ## Results
+        EOF
+        
+        if [ -f cppcheck-results.txt ] && [ -s cppcheck-results.txt ]; then
+          ISSUE_COUNT=$(wc -l < cppcheck-results.txt)
+          echo "**Status**: ⚠️ Found $ISSUE_COUNT potential issues" >> cppcheck-report.md
+          echo "" >> cppcheck-report.md
+          echo "### Issues Found" >> cppcheck-report.md
+          echo "\`\`\`" >> cppcheck-report.md
+          cat cppcheck-results.txt >> cppcheck-report.md
+          echo "\`\`\`" >> cppcheck-report.md
+          
+          # Categorize issues by severity
+          echo "" >> cppcheck-report.md
+          echo "### Issue Breakdown" >> cppcheck-report.md
+          for severity in error warning style performance portability; do
+            count=$(grep -c ":$severity:" cppcheck-results.txt || echo "0")
+            if [ "$count" -gt 0 ]; then
+              echo "- **$severity**: $count issues" >> cppcheck-report.md
+            fi
+          done
+          
+          echo "⚠️ Found $ISSUE_COUNT potential issues"
+        else
+          echo "**Status**: ✅ No issues found" >> cppcheck-report.md
+          echo "" >> cppcheck-report.md
+          echo "All analyzed files passed Cppcheck validation without any detected issues." >> cppcheck-report.md
+          echo "✅ No issues found by Cppcheck"
+        fi
+        
+    - name: Run Flawfinder
+      if: steps.find_files.outputs.c_files != ''
+      run: |
+        echo "🔧 Running Flawfinder security analysis..."
+        
+        # Run Flawfinder with different output formats
+        flawfinder --html --context --minlevel=0 \
+          ${{ steps.find_files.outputs.c_files }} ${{ steps.find_files.outputs.h_files }} \
+          > flawfinder-results.html 2>/dev/null || true
+          
+        flawfinder --context --minlevel=0 \
+          ${{ steps.find_files.outputs.c_files }} ${{ steps.find_files.outputs.h_files }} \
+          > flawfinder-full.txt 2>/dev/null || true
+          
+        flawfinder --context --minlevel=2 \
+          ${{ steps.find_files.outputs.c_files }} ${{ steps.find_files.outputs.h_files }} \
+          > flawfinder-medium-high.txt 2>/dev/null || true
+        
+        # Generate human-readable Flawfinder report
+        cat > flawfinder-report.md << 'EOF'
+        # 🔒 Flawfinder Security Analysis Report
+        
+        ## Overview
+        Flawfinder searches through C/C++ source code looking for potential security flaws.
+        It examines function calls and identifies potentially dangerous functions that may not handle input validation properly.
+        
+        ## Risk Levels
+        - **Level 5**: Highest risk - Immediate attention required
+        - **Level 4**: High risk - Should be reviewed and fixed
+        - **Level 3**: Medium risk - Consider reviewing
+        - **Level 2**: Low-medium risk - Consider reviewing
+        - **Level 1**: Low risk - Informational
+        - **Level 0**: Lowest risk - Informational only
+        
+        ## Analysis Results
+        EOF
+        
+        if [ -f flawfinder-full.txt ] && [ -s flawfinder-full.txt ]; then
+          # Parse the summary line from flawfinder output
+          SUMMARY_LINE=$(grep -E "Hits = [0-9]+" flawfinder-full.txt | tail -1 || echo "")
+          
+          if [ -n "$SUMMARY_LINE" ]; then
+            TOTAL_HITS=$(echo "$SUMMARY_LINE" | grep -o "Hits = [0-9]*" | grep -o "[0-9]*")
+            echo "**Total Issues Found**: $TOTAL_HITS" >> flawfinder-report.md
+            echo "" >> flawfinder-report.md
+            
+            # Extract risk level breakdown
+            echo "### Risk Level Breakdown" >> flawfinder-report.md
+            for level in 5 4 3 2 1 0; do
+              count=$(grep -c "\[$level\]" flawfinder-full.txt || echo "0")
+              if [ "$count" -gt 0 ]; then
+                case $level in
+                  5) emoji="🔴"; desc="Highest risk" ;;
+                  4) emoji="🟠"; desc="High risk" ;;
+                  3) emoji="🟡"; desc="Medium risk" ;;
+                  2) emoji="🟢"; desc="Low-medium risk" ;;
+                  1) emoji="🔵"; desc="Low risk" ;;
+                  0) emoji="⚪"; desc="Lowest risk" ;;
+                esac
+                echo "- $emoji **Level $level** ($desc): $count issues" >> flawfinder-report.md
+              fi
+            done
+            echo "" >> flawfinder-report.md
+            
+            # Show medium-high risk issues in detail
+            if [ -f flawfinder-medium-high.txt ] && [ -s flawfinder-medium-high.txt ]; then
+              echo "### Medium-High Risk Issues (Level 2+)" >> flawfinder-report.md
+              echo "\`\`\`" >> flawfinder-report.md
+              # Filter out the summary lines
+              grep -v "Examining\|Hits = \|^$" flawfinder-medium-high.txt >> flawfinder-report.md || true
+              echo "\`\`\`" >> flawfinder-report.md
+              echo "" >> flawfinder-report.md
+            fi
+            
+            echo "### Recommendations" >> flawfinder-report.md
+            echo "1. **High Priority**: Review and fix Level 4-5 issues immediately" >> flawfinder-report.md
+            echo "2. **Medium Priority**: Consider reviewing Level 2-3 issues" >> flawfinder-report.md
+            echo "3. **Input Validation**: Ensure all user inputs are properly validated" >> flawfinder-report.md
+            echo "4. **Buffer Safety**: Use safe string functions (strncpy vs strcpy)" >> flawfinder-report.md
+            echo "5. **Code Review**: Have security-critical code reviewed by peers" >> flawfinder-report.md
+            
+            echo "🔒 Security scan completed - Found $TOTAL_HITS potential security issues"
+          else
+            echo "**Status**: ✅ No security issues detected" >> flawfinder-report.md
+            echo "" >> flawfinder-report.md
+            echo "The security analysis completed successfully without detecting any potential security vulnerabilities." >> flawfinder-report.md
+            echo "✅ No security issues found by Flawfinder"
+          fi
+        else
+          echo "**Status**: ✅ No security issues detected" >> flawfinder-report.md
+          echo "" >> flawfinder-report.md
+          echo "The security analysis completed successfully without detecting any potential security vulnerabilities." >> flawfinder-report.md
+          echo "✅ No security issues found by Flawfinder"
+        fi
+        
+    - name: Check Code Formatting
+      if: steps.find_files.outputs.c_files != ''
+      run: |
+        echo "🎨 Checking code formatting..."
+        
+        # Create a .clang-format file for STM32 projects
+        cat > .clang-format << 'EOF'
+        BasedOnStyle: LLVM
+        IndentWidth: 4
+        TabWidth: 4
+        UseTab: Never
+        ColumnLimit: 100
+        BreakBeforeBraces: Allman
+        AllowShortIfStatementsOnASingleLine: false
+        AllowShortLoopsOnASingleLine: false
+        AllowShortFunctionsOnASingleLine: Empty
+        AlignAfterOpenBracket: Align
+        AlignConsecutiveAssignments: true
+        AlignConsecutiveDeclarations: true
+        SpaceBeforeParens: ControlStatements
+        SpacesInParentheses: false
+        SpacesInSquareBrackets: false
+        EOF
+        
+        # Generate formatting report
+        cat > formatting-report.md << 'EOF'
+        # 🎨 Code Formatting Analysis Report
+        
+        ## Overview
+        This report analyzes code formatting consistency using clang-format with STM32-optimized style guidelines.
+        
+        ## Style Configuration
+        - **Base Style**: LLVM (modified for embedded development)
+        - **Indentation**: 4 spaces (no tabs)
+        - **Line Length**: 100 characters maximum
+        - **Brace Style**: Allman (opening braces on new line)
+        - **Alignment**: Consecutive assignments and declarations aligned
+        
+        ## Results
+        EOF
+        
+        # Check formatting without modifying files
+        FORMAT_ISSUES=0
+        PROBLEMATIC_FILES=""
+        
+        for file in ${{ steps.find_files.outputs.c_files }} ${{ steps.find_files.outputs.h_files }}; do
+          if [ -f "$file" ]; then
+            if ! clang-format --dry-run --Werror "$file" >/dev/null 2>&1; then
+              echo "⚠️ Formatting issues in: $file"
+              FORMAT_ISSUES=$((FORMAT_ISSUES + 1))
+              PROBLEMATIC_FILES="$PROBLEMATIC_FILES
+        - $file"
+            fi
+          fi
+        done
+        
+        if [ $FORMAT_ISSUES -eq 0 ]; then
+          echo "**Status**: ✅ All files properly formatted" >> formatting-report.md
+          echo "" >> formatting-report.md
+          echo "All analyzed source files conform to the project's formatting standards." >> formatting-report.md
+          echo "✅ All files are properly formatted"
+        else
+          echo "**Status**: ⚠️ Found formatting issues in $FORMAT_ISSUES files" >> formatting-report.md
+          echo "" >> formatting-report.md
+          echo "### Files with Formatting Issues" >> formatting-report.md
+          echo "$PROBLEMATIC_FILES" >> formatting-report.md
+          echo "" >> formatting-report.md
+          echo "### How to Fix" >> formatting-report.md
+          echo "\`\`\`bash" >> formatting-report.md
+          echo "# Format all source files" >> formatting-report.md
+          echo "clang-format -i \$(find Project -name '*.c' -o -name '*.h' | grep -v Drivers)" >> formatting-report.md
+          echo "" >> formatting-report.md
+          echo "# Format specific file" >> formatting-report.md
+          echo "clang-format -i path/to/your/file.c" >> formatting-report.md
+          echo "\`\`\`" >> formatting-report.md
+          
+          echo "⚠️ Found formatting issues in $FORMAT_ISSUES files"
+          echo "💡 Run 'clang-format -i <files>' to fix formatting"
+        fi
+        
+    - name: Generate Code Quality Report
+      if: always()
+      run: |
+        # Create comprehensive quality report
+        cat > comprehensive-quality-report.md << 'EOF'
+        # 📊 Comprehensive Code Quality Analysis Report
+        
+        Generated on: $(date "+%Y-%m-%d %H:%M:%S UTC")
+        Repository: ${{ github.repository }}
+        Commit: ${{ github.sha }}
+        Branch: ${{ github.ref_name }}
+        
+        ## 📋 Executive Summary
+        EOF
+        
+        # Count source files
+        C_COUNT=$(echo "${{ steps.find_files.outputs.c_files }}" | wc -w)
+        H_COUNT=$(echo "${{ steps.find_files.outputs.h_files }}" | wc -w)
+        TOTAL_FILES=$((C_COUNT + H_COUNT))
+        
+        echo "- **Total Files Analyzed**: $TOTAL_FILES ($C_COUNT C files, $H_COUNT header files)" >> comprehensive-quality-report.md
+        echo "- **Analysis Tools**: Cppcheck, Flawfinder, Clang-Format" >> comprehensive-quality-report.md
+        echo "- **Project Type**: STM32 Embedded C/C++ Project" >> comprehensive-quality-report.md
+        echo "" >> comprehensive-quality-report.md
+        
+        # Analyze results and generate summary
+        TOTAL_ISSUES=0
+        CRITICAL_ISSUES=0
+        
+        # Cppcheck analysis
+        if [ -f cppcheck-results.txt ] && [ -s cppcheck-results.txt ]; then
+          CPPCHECK_ISSUES=$(wc -l < cppcheck-results.txt)
+          TOTAL_ISSUES=$((TOTAL_ISSUES + CPPCHECK_ISSUES))
+          CPPCHECK_ERRORS=$(grep -c ":error:" cppcheck-results.txt || echo "0")
+          CRITICAL_ISSUES=$((CRITICAL_ISSUES + CPPCHECK_ERRORS))
+          CPPCHECK_STATUS="⚠️ $CPPCHECK_ISSUES issues found ($CPPCHECK_ERRORS errors)"
+        else
+          CPPCHECK_STATUS="✅ No issues found"
+        fi
+        
+        # Flawfinder analysis
+        if [ -f flawfinder-full.txt ] && [ -s flawfinder-full.txt ]; then
+          FLAWFINDER_TOTAL=$(grep -o "Hits = [0-9]*" flawfinder-full.txt | grep -o "[0-9]*" || echo "0")
+          FLAWFINDER_HIGH=$(grep -c "\[4\]\|\[5\]" flawfinder-full.txt || echo "0")
+          TOTAL_ISSUES=$((TOTAL_ISSUES + FLAWFINDER_TOTAL))
+          CRITICAL_ISSUES=$((CRITICAL_ISSUES + FLAWFINDER_HIGH))
+          FLAWFINDER_STATUS="⚠️ $FLAWFINDER_TOTAL security issues found ($FLAWFINDER_HIGH high-risk)"
+        else
+          FLAWFINDER_STATUS="✅ No security issues found"
+        fi
+        
+        # Formatting analysis
+        if [ -f formatting-report.md ] && grep -q "⚠️" formatting-report.md; then
+          FORMAT_STATUS="⚠️ Formatting issues detected"
+        else
+          FORMAT_STATUS="✅ Code properly formatted"
+        fi
+        
+        # Overall assessment
+        if [ $CRITICAL_ISSUES -gt 0 ]; then
+          OVERALL_STATUS="🔴 **CRITICAL**: $CRITICAL_ISSUES critical issues require immediate attention"
+          RECOMMENDATION="**Action Required**: Fix critical issues before merging"
+        elif [ $TOTAL_ISSUES -gt 0 ]; then
+          OVERALL_STATUS="🟡 **WARNING**: $TOTAL_ISSUES total issues found"
+          RECOMMENDATION="**Recommended**: Review and address issues when possible"
+        else
+          OVERALL_STATUS="🟢 **EXCELLENT**: No issues detected"
+          RECOMMENDATION="**Status**: Code meets quality standards"
+        fi
+        
+        echo "## 🎯 Quality Assessment" >> comprehensive-quality-report.md
+        echo "$OVERALL_STATUS" >> comprehensive-quality-report.md
+        echo "" >> comprehensive-quality-report.md
+        echo "| Tool | Status | Details |" >> comprehensive-quality-report.md
+        echo "|------|---------|---------|" >> comprehensive-quality-report.md
+        echo "| 🔍 Cppcheck | $CPPCHECK_STATUS | Static analysis for bugs and undefined behavior |" >> comprehensive-quality-report.md
+        echo "| 🔒 Flawfinder | $FLAWFINDER_STATUS | Security vulnerability scanning |" >> comprehensive-quality-report.md
+        echo "| 🎨 Formatting | $FORMAT_STATUS | Code style consistency |" >> comprehensive-quality-report.md
+        echo "" >> comprehensive-quality-report.md
+        echo "**Recommendation**: $RECOMMENDATION" >> comprehensive-quality-report.md
+        echo "" >> comprehensive-quality-report.md
+        
+        # Include detailed reports
+        if [ -f cppcheck-report.md ]; then
+          echo "---" >> comprehensive-quality-report.md
+          echo "" >> comprehensive-quality-report.md
+          cat cppcheck-report.md >> comprehensive-quality-report.md
+          echo "" >> comprehensive-quality-report.md
+        fi
+        
+        if [ -f flawfinder-report.md ]; then
+          echo "---" >> comprehensive-quality-report.md
+          echo "" >> comprehensive-quality-report.md
+          cat flawfinder-report.md >> comprehensive-quality-report.md
+          echo "" >> comprehensive-quality-report.md
+        fi
+        
+        if [ -f formatting-report.md ]; then
+          echo "---" >> comprehensive-quality-report.md
+          echo "" >> comprehensive-quality-report.md
+          cat formatting-report.md >> comprehensive-quality-report.md
+          echo "" >> comprehensive-quality-report.md
+        fi
+        
+        echo "---" >> comprehensive-quality-report.md
+        echo "" >> comprehensive-quality-report.md
+        echo "## 📚 Additional Resources" >> comprehensive-quality-report.md
+        echo "- [Cppcheck Manual](http://cppcheck.sourceforge.net/manual.pdf)" >> comprehensive-quality-report.md
+        echo "- [Flawfinder Documentation](https://dwheeler.com/flawfinder/)" >> comprehensive-quality-report.md
+        echo "- [Clang-Format Style Options](https://clang.llvm.org/docs/ClangFormatStyleOptions.html)" >> comprehensive-quality-report.md
+        echo "- [MISRA C Guidelines](https://www.misra.org.uk/)" >> comprehensive-quality-report.md
+        echo "" >> comprehensive-quality-report.md
+        echo "*Report generated by STM32 Auto-Builder Quality Analysis Pipeline*" >> comprehensive-quality-report.md
+        
+        # Also generate the GitHub Step Summary
+        echo "# 📊 Code Quality Analysis Report" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "## 🎯 Quality Assessment" >> $GITHUB_STEP_SUMMARY
+        echo "$OVERALL_STATUS" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        
+        echo "## 📁 Files Analyzed" >> $GITHUB_STEP_SUMMARY
+        echo "- **C source files**: $C_COUNT" >> $GITHUB_STEP_SUMMARY
+        echo "- **Header files**: $H_COUNT" >> $GITHUB_STEP_SUMMARY
+        echo "- **Total files**: $TOTAL_FILES" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        
+        echo "## 🔧 Analysis Results" >> $GITHUB_STEP_SUMMARY
+        echo "| Tool | Status |" >> $GITHUB_STEP_SUMMARY
+        echo "|------|---------|" >> $GITHUB_STEP_SUMMARY
+        echo "| 🔍 Cppcheck | $CPPCHECK_STATUS |" >> $GITHUB_STEP_SUMMARY
+        echo "| 🔒 Flawfinder | $FLAWFINDER_STATUS |" >> $GITHUB_STEP_SUMMARY
+        echo "| 🎨 Formatting | $FORMAT_STATUS |" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        
+        echo "## 💡 Recommendation" >> $GITHUB_STEP_SUMMARY
+        echo "$RECOMMENDATION" >> $GITHUB_STEP_SUMMARY
+        echo "" >> $GITHUB_STEP_SUMMARY
+        echo "📄 **Download the comprehensive report artifact for detailed analysis and recommendations.**" >> $GITHUB_STEP_SUMMARY
+        
+    - name: Upload analysis results
+      uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: code-quality-results-${{ github.sha }}
+        path: |
+          comprehensive-quality-report.md
+          cppcheck-results.txt
+          cppcheck-report.md
+          flawfinder-results.html
+          flawfinder-full.txt
+          flawfinder-medium-high.txt
+          flawfinder-report.md
+          formatting-report.md
+          .clang-format
+        retention-days: 30

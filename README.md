@@ -1,8 +1,5 @@
-# STM32 Auto-Builder
+# Silicon Forge
 
-[![STM32 Build](https://github.com/Empa-Electronics/Stm32-Auto-Builder/actions/workflows/build.yml/badge.svg)](https://github.com/Empa-Electronics/Stm32-Auto-Builder/actions/workflows/build.yml)
-[![Create Release](https://github.com/Empa-Electronics/Stm32-Auto-Builder/actions/workflows/release.yml/badge.svg)](https://github.com/Empa-Electronics/Stm32-Auto-Builder/actions/workflows/release.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 **Professional CI/CD automation platform for STM32 microcontroller projects with GitHub Actions integration.**
 
@@ -421,23 +418,4 @@ We welcome contributions! Here's how to get started:
 2. Test with a sample project
 3. Update documentation with supported models
 
-## 📄 License
 
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🌟 Acknowledgments
-
-- **STMicroelectronics** for STM32CubeMX, STM32CubeIDE, and HAL libraries
-- **ARM** for GNU Toolchain and CMSIS libraries
-- **GitHub Actions** community for CI/CD inspiration
-- **Contributors** who help improve this platform
-
-## 📞 Support
-
-- 🐛 **Issues**: [GitHub Issues](https://github.com/Empa-Electronics/Stm32-Auto-Builder/issues)
-- 💬 **Discussions**: [GitHub Discussions](https://github.com/Empa-Electronics/Stm32-Auto-Builder/discussions)
-- 📧 **Contact**: [Empa Electronics](https://github.com/Empa-Electronics)
-
----
-
-**Ready to automate your STM32 development?** Add your project to the `Project/` folder and let GitHub Actions handle the rest! 🚀
